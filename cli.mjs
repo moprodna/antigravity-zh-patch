@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 // 当通过 Antigravity.exe (ELECTRON_RUN_AS_NODE=1) 运行时，关闭 Electron 对 .asar 文件的虚拟文件系统拦截
 process.noAsar = true;
 import { updateCommunityDicts } from './lib/community_dicts.mjs';
-import { getStatus, patchAntigravity, restoreAntigravity, syncRuntimeAndDicts } from './lib/patcher.mjs';
+import { DEFAULT_MAX_BACKUPS, getStatus, patchAntigravity, pruneOldBackups, restoreAntigravity, syncRuntimeAndDicts } from './lib/patcher.mjs';
 import { rememberCommunityUpdate, shouldCheckReleaseSync, syncDictsFromRelease } from './lib/release_dicts.mjs';
 import { resolveDataDir } from './lib/safety.mjs';
 
@@ -21,6 +21,7 @@ function parseArgs(argv) {
   let quiet = false;
   let background = false;
   let cooldownHours;
+  let keep;
   let help = false;
 
   for (let i = 0; i < args.length; i++) {
@@ -52,6 +53,17 @@ function parseArgs(argv) {
       }
       cooldownHours = parsed;
       i++;
+    } else if (a === '--keep') {
+      const val = args[i + 1];
+      if (!val || val.startsWith('-')) {
+        throw new Error('选项 --keep 缺少正整数参数');
+      }
+      const parsed = Number(val);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        throw new Error(`选项 --keep 参数无效（必须为大于等于 1 的整数）：${val}`);
+      }
+      keep = parsed;
+      i++;
     } else if (a === '--all-sources') {
       allSources = true;
       localOnly = true;
@@ -72,7 +84,7 @@ function parseArgs(argv) {
     }
   }
 
-  return { command, installDir, dataDir, allSources, localOnly, orUnpatched, force, quiet, background, cooldownHours, help };
+  return { command, installDir, dataDir, allSources, localOnly, orUnpatched, force, quiet, background, cooldownHours, keep, help };
 }
 
 function printHelp() {
@@ -89,6 +101,7 @@ Antigravity 2.0 Windows 轻量中文补丁
   sync-dicts          仅同步外置词典与运行时脚本到用户目录（无需重打 app.asar）
   update-dicts        从 MIT 开源社区纯 JSON 词库同步翻译并同步到用户目录
   sync-release-dicts  从 GitHub Releases 自动检查并同步最新随包词典到用户目录
+  prune-backups       清理多余的历史原版备份文件（自动保护当前在用原版）
   check-update        检查是否因官方自动更新导致补丁失效（返回码 2 表示需重新 patch）
 
 选项：
@@ -101,6 +114,7 @@ Antigravity 2.0 Windows 轻量中文补丁
   --quiet                 （仅 sync-release-dicts）静默执行，不输出控制台文本
   --background            （仅 sync-release-dicts）按冷却检查后在隐藏后台进程异步执行
   --cooldown-hours <h>    （仅 sync-release-dicts）自定义检查冷却小时数（默认 24）
+  --keep <n>              （仅 prune-backups）保留最近 n 份原版备份（默认 4，不含受保护在用原版额外保留）
   -h, --help              显示帮助信息
 
 界面快捷键（生效后）：
@@ -306,20 +320,42 @@ async function main() {
     return;
   }
 
+  if (opts.command === 'prune-backups') {
+    const res = pruneOldBackups({
+      ...commonOpts,
+      keep: opts.keep ?? DEFAULT_MAX_BACKUPS,
+    });
+    console.log(`[成功] 备份清理完成：保留 ${res.kept} 份，清理 ${res.removed} 份。`);
+    if (res.removedFiles.length > 0) {
+      console.log(`已移除文件: ${res.removedFiles.join(', ')}`);
+    }
+    return;
+  }
+
   if (opts.command === 'patch') {
     const res = patchAntigravity(commonOpts);
     if (res.action === 'already-patched') {
       console.log(`[完成] 当前版本 (${res.version}) 已包含汉化入口，已顺便刷新外置词典与运行时脚本。`);
+      if (res.loaderUpgradeSkipped) {
+        console.log('[提示] 检测到新版主进程加载器，但未找到唯一匹配的原版备份，已安全保留现有加载器。');
+      }
       console.log(`词典目录: ${res.syncRes.dictsDir}`);
       console.log('提示: 若 Antigravity 正在运行，按 Ctrl+R / 重启窗口即可读取最新词典；Ctrl+Alt+L 可切换中英文。');
       return;
     }
-    console.log(`[成功] Antigravity ${res.version} 中文补丁已应用！`);
+    if (res.action === 'upgraded-loader') {
+      console.log(`[成功] Antigravity ${res.version} 主进程加载器已无损升级为最新版本！`);
+    } else {
+      console.log(`[成功] Antigravity ${res.version} 中文补丁已应用！`);
+    }
     console.log(`主入口文件: ${res.mainEntry}`);
     console.log(`注入加载器: ${res.loaderEntry}`);
     console.log(`原版备份  : ${res.backupPath}`);
     console.log(`词典目录  : ${res.syncRes.dictsDir}`);
     console.log(`完整性验证: ${res.verifyRes.verifiedHashes} 个文件 SHA-256 校验通过`);
+    if (res.pruneRes && res.pruneRes.removed > 0) {
+      console.log(`备份清理  : 已自动清理 ${res.pruneRes.removed} 份旧版备份（当前保留 ${res.pruneRes.kept} 份）`);
+    }
     console.log('\n下一步：重新启动 Antigravity 2.0 即可生效（按 Ctrl+Alt+L 可随时切换中/英文）。');
     return;
   }

@@ -125,6 +125,7 @@
   var LATIN_WORD_RE = /[A-Za-z]/;
   var SHORT_ASCII_WORD_RE = /^[A-Za-z]{1,4}$/;
   var WHITESPACE_SPLIT_RE = /^(\s*)([\s\S]*?)(\s*)$/;
+  var MIXED_TURNS_SUFFIX_RE = /^([\s\S]*?[·•]\s*)(\d+)\s+turns?$/i;
   var ATTRS = ['placeholder', 'title', 'aria-label'];
 
   function compileRegexRules(rawRules) {
@@ -212,7 +213,15 @@
     var core = m[2];
     var trail = m[3];
     if (!core || !LATIN_WORD_RE.test(core)) return null;
-    if (CJK_RE.test(core)) return null;
+    if (CJK_RE.test(core)) {
+      if (core.length <= 80 && !/[\r\n]/.test(core)) {
+        var mt = MIXED_TURNS_SUFFIX_RE.exec(core);
+        if (mt) {
+          return lead + mt[1] + mt[2] + ' 轮对话' + trail;
+        }
+      }
+      return null;
+    }
 
     var normCore = normalizeLookupKey(core);
     if (options && options.allowShortWord === false && isShortUiWord(normCore)) {

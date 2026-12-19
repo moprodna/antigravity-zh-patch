@@ -20,7 +20,7 @@ import {
   verifyAsarArchive,
 } from '../lib/asar.mjs';
 import { sanitizeCommunityEntries, sanitizeRegexPatterns } from '../lib/community_dicts.mjs';
-import { getStatus, injectHookIntoMain, PATCH_MARKER, patchAntigravity, restoreAntigravity, syncRuntimeAndDicts } from '../lib/patcher.mjs';
+import { getStatus, injectHookIntoMain, PATCH_MARKER, patchAntigravity, pruneOldBackups, restoreAntigravity, syncRuntimeAndDicts } from '../lib/patcher.mjs';
 import {
   extractDictsFromZipBuffer,
   rememberCommunityUpdate,
@@ -192,6 +192,12 @@ try {
     assert.equal(translator.translateText('Thought for 12s', built.exactMap, regexRules, built.lowerExactMap), '已思考 12 秒');
     assert.equal(translator.translateText('5 minutes ago', built.exactMap, regexRules, built.lowerExactMap), '5 分钟前');
     assert.equal(translator.translateText('3 files changed', built.exactMap, regexRules, built.lowerExactMap), '3 个文件已变更');
+    assert.equal(
+      translator.translateText('12月2日周三, 19:35 – 23:43 · 20 turns', built.exactMap, regexRules, built.lowerExactMap),
+      '12月2日周三, 19:35 – 23:43 · 20 轮对话'
+    );
+    assert.equal(translator.translateText('· 20 turns', built.exactMap, regexRules, built.lowerExactMap), '· 20 轮对话');
+    assert.equal(translator.translateText('这里提到了 20 turns 但不是时间轴尾缀', built.exactMap, regexRules, built.lowerExactMap), null);
     assert.equal(translator.translateText('已有中文文本', built.exactMap, regexRules, built.lowerExactMap), null);
     assert.equal(translator.translateText('12345', built.exactMap, regexRules, built.lowerExactMap), null);
     assert.equal(translator.translateText('An unrelated English sentence in AI response.', built.exactMap, regexRules, built.lowerExactMap), null);
@@ -655,7 +661,7 @@ try {
 
   runTest('Windows 批处理脚本编码格式（无 BOM + CRLF）与 cmd.exe/GUI 回退执行验证', () => {
     const batFiles = fs.readdirSync(PROJECT_DIR).filter((f) => f.endsWith('.bat'));
-    assert.ok(batFiles.length >= 6, '应至少包含 6 个 .bat 脚本');
+    assert.ok(batFiles.length >= 7, '应至少包含 7 个 .bat 脚本');
     for (const f of batFiles) {
       const buf = fs.readFileSync(path.join(PROJECT_DIR, f));
       const hasBom = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf;
@@ -673,6 +679,7 @@ try {
     const launchBatText = fs.readFileSync(path.join(PROJECT_DIR, 'launch-zh.bat'), 'utf8');
     assert.ok(launchBatText.includes('--or-unpatched'), 'launch-zh.bat 应传 --or-unpatched 以支持新用户首次自动打补丁');
     assert.ok(launchBatText.includes('sync-release-dicts --background'), 'launch-zh.bat 应调用 sync-release-dicts --background 异步检查词库更新');
+    assert.ok(launchBatText.includes('launch.log'), 'launch-zh.bat 应在重打失败时记录 launch.log 便于排查');
     assert.equal(/if\s+defined\s+ANTIGRAVITY_INSTALL_DIR\s*\(/i.test(launchBatText), false, 'launch-zh.bat 不应包含路径括号块');
 
     if (process.platform === 'win32') {
@@ -1055,6 +1062,83 @@ try {
       await new Promise((resolve) => server.close(resolve));
     }
   }
+
+  runTest('加载器自动升级与原版备份清理策略验证', () => {
+    const upgInstall = path.join(tmpRoot, 'loader-upg-install');
+    const upgData = path.join(tmpRoot, 'loader-upg-data');
+    const upgProj = path.join(tmpRoot, 'loader-upg-proj');
+    const upgAsar = path.join(upgInstall, 'resources', 'app.asar');
+    createSyntheticAsar(upgAsar, '2.42.0');
+    fs.writeFileSync(path.join(upgInstall, 'Antigravity.exe'), Buffer.from('MZ-dummy-exe'));
+    const origSha = sha256File(upgAsar);
+
+    // 拷贝一份临时项目目录，用于模拟 zh_loader.cjs 升级
+    fs.cpSync(path.join(PROJECT_DIR, 'lib'), path.join(upgProj, 'lib'), { recursive: true });
+    fs.cpSync(path.join(PROJECT_DIR, 'runtime'), path.join(upgProj, 'runtime'), { recursive: true });
+    fs.cpSync(path.join(PROJECT_DIR, 'dicts'), path.join(upgProj, 'dicts'), { recursive: true });
+
+    const first = patchAntigravity({ installDir: upgInstall, dataDir: upgData, projectDir: upgProj, skipProcessCheck: true });
+    assert.equal(first.action, 'patched');
+
+    // 改动 zh_loader.cjs 模拟新版补丁工具
+    const loaderFile = path.join(upgProj, 'lib', 'zh_loader.cjs');
+    fs.appendFileSync(loaderFile, '\n// LOADER_UPGRADE_TEST_MARKER\n', 'utf8');
+    const upgraded = patchAntigravity({ installDir: upgInstall, dataDir: upgData, projectDir: upgProj, skipProcessCheck: true });
+    assert.equal(upgraded.action, 'upgraded-loader');
+    assert.ok(readAsarFile(upgAsar, 'dist/zh_loader.cjs').toString('utf8').includes('LOADER_UPGRADE_TEST_MARKER'));
+
+    // 再次执行应幂等返回 already-patched
+    const again = patchAntigravity({ installDir: upgInstall, dataDir: upgData, projectDir: upgProj, skipProcessCheck: true });
+    assert.equal(again.action, 'already-patched');
+
+    // 升级后的补丁包仍可逐字节无损还原为原版
+    const restored = restoreAntigravity({ installDir: upgInstall, dataDir: upgData, projectDir: upgProj, skipProcessCheck: true });
+    assert.equal(restored.action, 'restored');
+    assert.equal(sha256File(upgAsar), origSha);
+
+    // 验证 pruneOldBackups 保护当前在用原版且清理多余历史备份
+    const pruneData = path.join(tmpRoot, 'prune-data');
+    const pruneBakDir = path.join(pruneData, 'backups');
+    fs.mkdirSync(pruneBakDir, { recursive: true });
+    const records = [];
+    for (let i = 0; i < 6; i++) {
+      const p = path.join(pruneBakDir, `app.asar.2.3${i}.0.hash000${i}.bak`);
+      fs.writeFileSync(p, `bak-${i}`, 'utf8');
+      records.push({
+        version: `2.3${i}.0`,
+        originalSha256: `sha-${i}`,
+        backupPath: p,
+        createdAt: new Date(Date.UTC(2026, 11, 1 + i)).toISOString(),
+      });
+    }
+    fs.writeFileSync(
+      path.join(pruneData, 'manifest.json'),
+      JSON.stringify({ backups: records, lastPatched: { originalSha256: 'sha-0', patchedSha256: 'patched-0' } }, null, 2),
+      'utf8'
+    );
+    const pruneRes = pruneOldBackups({ installDir: upgInstall, dataDir: pruneData, keep: 3 });
+    assert.equal(pruneRes.kept, 3);
+    assert.equal(pruneRes.removed, 3);
+    const afterManifest = JSON.parse(fs.readFileSync(path.join(pruneData, 'manifest.json'), 'utf8'));
+    const keptShas = afterManifest.backups.map((b) => b.originalSha256).sort();
+    assert.deepEqual(keptShas, ['sha-0', 'sha-4', 'sha-5']);
+    assert.equal(fs.existsSync(records[0].backupPath), true);
+    assert.equal(fs.existsSync(records[1].backupPath), false);
+
+    // CLI prune-backups --keep 0 必须报错退出
+    const cliEnv = { ...process.env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
+    let badKeepCode = 0;
+    try {
+      execFileSync(process.execPath, [path.join(PROJECT_DIR, 'cli.mjs'), 'prune-backups', '--keep', '0'], {
+        cwd: PROJECT_DIR,
+        env: cliEnv,
+        stdio: 'pipe',
+      });
+    } catch (err) {
+      badKeepCode = err.status;
+    }
+    assert.equal(badKeepCode, 1);
+  });
 
   console.log('\n全部自动化测试通过（沙盒内操作，未对真实安装目录做任何写入）。');
 } finally {

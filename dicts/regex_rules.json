@@ -148,6 +148,10 @@
     "replace": "$1 个项目"
   },
   {
+    "pattern": "^·\\s*(\\d+)\\s+turns?$",
+    "replace": "· $1 轮对话"
+  },
+  {
     "pattern": "^Could not import cookies for (\\S+)\\.$",
     "replace": "无法为 $1 导入 Cookie。"
   },
