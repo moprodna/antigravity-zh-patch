@@ -24,6 +24,7 @@
 | 临时对照英文原文 | 在窗口按 `Ctrl+Alt+L`，再按一次切回中文。只切换当前窗口的界面翻译，不卸载补丁。 |
 | 客户端更新后又变成英文 | 完全退出后，从「Antigravity 中文版」启动。若仍是英文，双击 `status.bat` 查看状态，再运行 `patch.bat` 查看具体提示。 |
 | 升级补丁工具 | 下载新版并完整解压，退出客户端后运行新版 `patch.bat`（检测到新版加载器会自动无损刷新）。如果换了目录，请重建快捷方式。自动词典更新不会升级脚本。 |
+| 查看哪些界面文字还没翻译 | 双击 `report.bat`，按提示的路径打开漏译报告。报告只保存在本机。 |
 | 还原原版 | 完全退出后双击 `restore.bat`，以后从 **Antigravity 原来的图标** 启动。再次使用中文快捷方式会重新应用汉化。 |
 | 清理旧版原包备份 | 每次打补丁默认保留当前原版及最近 4 份历史备份；如需立即清理旧备份可执行 `node cli.mjs prune-backups --keep 4`。 |
 
@@ -32,6 +33,10 @@
 ## 词典与个人翻译
 
 基础词典来自 [yiheng8023/antigravity-chinese](https://github.com/yiheng8023/antigravity-chinese)（MIT）。本项目筛选静态词条和动态规则，再按界面场景补充译法。例如，`Creating Fork...` 在对话中显示为「正在创建对话分支…」。未收录的文字保留原文。
+
+**优先使用客户端自带的官方译文**：Antigravity 2.41.1 起，安装目录的 `language_server.exe` 内附带官方中文目录，但语言选项尚未向所有账号开放。打补丁时，本工具会只读提取这份目录，在 `%USERPROFILE%\.antigravity-zh\official\` 生成本机词典，客户端更新后重新打补丁时随之更新。它不修改 `language_server.exe`，不改动官方语言开关，也不联网。仓库和压缩包不包含这些译文，请勿自行分发生成的文件。
+
+译法的优先顺序为：个人词典、本项目场景词典、官方译文、社区词库。同一英文有多种官方译法时会跳过，沿用其他词典。仅由官方目录提供的单个英文词，只在按钮、菜单等控件中翻译。旧版客户端没有这份目录时，继续使用原有词典。
 
 **改一个译法**：打开 `%USERPROFILE%\.antigravity-zh\dicts\custom.json`，将需要的英文和译文加入现有 JSON 对象。例如：
 
@@ -57,6 +62,7 @@
 | `enabled` | `true` | 启用界面汉化 |
 | `translateMenus` | `true` | 翻译部分原生菜单和托盘文字，修改后需完全重启客户端 |
 | `autoUpdateDicts` | `true` | 允许从 GitHub Release 同步词典；设为 `false` 可关闭 |
+| `useOfficialCatalog` | `true` | 使用从本机客户端提取的官方译文；设为 `false` 后按 `Ctrl+R` 恢复为原有词典 |
 | `autoUpdateIncludeAllSources` | `false` | 每次同步 Release 后再合并个人扩展来源 |
 | `collectUntranslated` | `false` | 将未译文字记录到本机 `untranslated.json`。分享前请检查是否包含私人内容 |
 

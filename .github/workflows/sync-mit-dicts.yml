@@ -81,6 +81,7 @@ jobs:
             'patch.bat',
             'restore.bat',
             'status.bat',
+            'report.bat',
             'update-dicts.bat',
             'lib',
             'runtime',

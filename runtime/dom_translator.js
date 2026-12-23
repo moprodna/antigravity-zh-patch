@@ -103,7 +103,8 @@
     'h4',
   ].join(',');
 
-  var UI_CONTROL_SELECTOR = [
+  // 具体控件：官方目录新增的单个英文词只在这些元素内翻译
+  var ATOMIC_CONTROL_SELECTOR = [
     'button',
     '[role="button"]',
     '[role="menuitem"]',
@@ -116,10 +117,10 @@
     'th',
     'legend',
     'summary',
-    'nav',
-    'aside',
-    'header',
   ].join(',');
+
+  // 原有短词规则还放行整个侧栏和顶栏
+  var UI_CONTROL_SELECTOR = ATOMIC_CONTROL_SELECTOR + ',nav,aside,header';
 
   var CJK_RE = /[\u4e00-\u9fff]/;
   var LATIN_WORD_RE = /[A-Za-z]/;
@@ -144,6 +145,35 @@
       }
     }
     return list;
+  }
+
+  // 官方带变量文案数量多，按首词（h:）或尾词（t:）分桶，每段文本只需检查少量规则
+  function buildTemplateIndex(rawRules) {
+    var index = new Map();
+    if (!Array.isArray(rawRules)) return index;
+    for (var i = 0; i < rawRules.length; i++) {
+      var r = rawRules[i];
+      if (!r || typeof r.key !== 'string') continue;
+      var compiled = compileRegexRules([r]);
+      if (compiled.length === 0) continue;
+      if (!index.has(r.key)) index.set(r.key, []);
+      index.get(r.key).push(compiled[0]);
+    }
+    return index;
+  }
+
+  function translateByTemplate(text, index) {
+    var words = text.match(/[A-Za-z]+/g);
+    if (!words) return null;
+    var keys = ['h:' + words[0], 't:' + words[words.length - 1]];
+    for (var i = 0; i < keys.length; i++) {
+      var rules = index.get(keys[i]);
+      if (!rules) continue;
+      for (var j = 0; j < rules.length; j++) {
+        if (rules[j].re.test(text)) return text.replace(rules[j].re, rules[j].replace);
+      }
+    }
+    return null;
   }
 
   function normalizeLookupKey(str) {
@@ -227,6 +257,9 @@
     if (options && options.allowShortWord === false && isShortUiWord(normCore)) {
       return null;
     }
+    if (options && options.inControl === false && options.controlOnly && options.controlOnly.has(normCore)) {
+      return null;
+    }
 
     var hit = lookupExactOnly(core, normCore, exactMap, lowerExactMap);
     if (hit !== null) {
@@ -255,6 +288,10 @@
           }
         }
       }
+    }
+    if (normCore.length <= 240 && options && options.templates && options.templates.size > 0) {
+      var byTemplate = translateByTemplate(normCore, options.templates);
+      if (byTemplate !== null) return lead + byTemplate + trail;
     }
     return null;
   }
@@ -402,6 +439,8 @@
         exactMap: new Map(),
         lowerExactMap: new Map(),
         regexRules: [],
+        templates: new Map(),
+        controlOnly: new Set(),
         origTextMap: new WeakMap(),
         unchangedTextMap: new WeakMap(),
         origAttrMap: new WeakMap(),
@@ -427,6 +466,8 @@
     state.exactMap = built.exactMap;
     state.lowerExactMap = built.lowerExactMap;
     state.regexRules = compileRegexRules((payload && payload.regexRules) || []);
+    state.templates = buildTemplateIndex(payload && payload.templates);
+    state.controlOnly = new Set((payload && payload.controlOnly) || []);
     state.unchangedTextMap = new WeakMap();
 
     function scheduleCollectFlush() {
@@ -473,8 +514,13 @@
         return;
       }
 
-      var allowShortWord = Boolean(parent && typeof parent.closest === 'function' && parent.closest(UI_CONTROL_SELECTOR));
-      var txOpts = { allowShortWord: allowShortWord };
+      var canClosest = Boolean(parent && typeof parent.closest === 'function');
+      var txOpts = {
+        allowShortWord: canClosest && Boolean(parent.closest(UI_CONTROL_SELECTOR)),
+        inControl: canClosest && Boolean(parent.closest(ATOMIC_CONTROL_SELECTOR)),
+        templates: state.templates,
+        controlOnly: state.controlOnly,
+      };
 
       var translated = null;
       if (typeof orig === 'string') {
@@ -518,7 +564,7 @@
     function processElementAttrs(el) {
       if (isSkippedElement(el, true)) return;
       var rec = state.origAttrMap.get(el);
-      var attrTxOpts = { allowShortWord: true };
+      var attrTxOpts = { allowShortWord: true, templates: state.templates };
 
       if (!state.enabled) {
         if (rec) {
@@ -755,6 +801,7 @@
   var api = {
     buildExactMaps: buildExactMaps,
     buildLowerExactMap: buildLowerExactMap,
+    buildTemplateIndex: buildTemplateIndex,
     compileRegexRules: compileRegexRules,
     isSkippedElement: isSkippedElement,
     translateText: translateText,

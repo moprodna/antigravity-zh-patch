@@ -20,6 +20,8 @@ import {
   verifyAsarArchive,
 } from '../lib/asar.mjs';
 import { sanitizeCommunityEntries, sanitizeRegexPatterns } from '../lib/community_dicts.mjs';
+import { analyzeCoverage, formatReport } from '../lib/coverage_report.mjs';
+import { buildOfficialDict, readEmbeddedCatalogs, refreshOfficialCatalog } from '../lib/official_catalog.mjs';
 import { getStatus, injectHookIntoMain, PATCH_MARKER, patchAntigravity, pruneOldBackups, restoreAntigravity, syncRuntimeAndDicts } from '../lib/patcher.mjs';
 import {
   extractDictsFromZipBuffer,
@@ -123,6 +125,8 @@ try {
       path.join(PROJECT_DIR, 'lib', 'asar.mjs'),
       path.join(PROJECT_DIR, 'lib', 'base_regex_rules.mjs'),
       path.join(PROJECT_DIR, 'lib', 'community_dicts.mjs'),
+      path.join(PROJECT_DIR, 'lib', 'coverage_report.mjs'),
+      path.join(PROJECT_DIR, 'lib', 'official_catalog.mjs'),
       path.join(PROJECT_DIR, 'lib', 'safety.mjs'),
       path.join(PROJECT_DIR, 'lib', 'patcher.mjs'),
       path.join(PROJECT_DIR, 'lib', 'release_dicts.mjs'),
@@ -1138,6 +1142,185 @@ try {
       badKeepCode = err.status;
     }
     assert.equal(badKeepCode, 1);
+  });
+
+  runTest('官方目录解析、模板转换、缓存回退、加载优先级与漏译报告验证', () => {
+    const msg = (message) => ({ message });
+    const zip = (files) => {
+      const locals = [];
+      const central = [];
+      let offset = 0;
+      for (const [name, obj] of Object.entries(files)) {
+        const nameBuf = Buffer.from(name);
+        const data = zlib.deflateRawSync(Buffer.from(JSON.stringify(obj)));
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(8, 8);
+        local.writeUInt32LE(data.length, 18);
+        local.writeUInt16LE(nameBuf.length, 26);
+        const cd = Buffer.alloc(46);
+        cd.writeUInt32LE(0x02014b50, 0);
+        cd.writeUInt16LE(8, 10);
+        cd.writeUInt32LE(data.length, 20);
+        cd.writeUInt16LE(nameBuf.length, 28);
+        cd.writeUInt32LE(offset, 42);
+        locals.push(local, nameBuf, data);
+        central.push(cd, nameBuf);
+        offset += 30 + nameBuf.length + data.length;
+      }
+      const cdBuf = Buffer.concat(central);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(Object.keys(files).length, 10);
+      eocd.writeUInt32LE(cdBuf.length, 12);
+      eocd.writeUInt32LE(offset, 16);
+      return Buffer.concat([...locals, cdBuf, eocd]);
+    };
+
+    // 选一个只存在于社区词库的词条，用来验证官方译文优先于社区词库
+    const readDict = (name) => JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, 'dicts', name), 'utf8'));
+    const curated = Object.assign({}, ...['common', 'settings', 'sidebar_chat', 'titlebar_menus'].map((n) => readDict(`${n}.json`)));
+    const communityOnly = Object.keys(readDict('00_community_zh.json')).find((k) => /^[A-Z][a-z]+ [a-z]+$/.test(k) && !(k in curated));
+    assert.ok(communityOnly);
+
+    const pairs = [
+      ['Zebra panel', '斑马面板'],
+      [communityOnly, '官方译文优先'],
+      ['Discard Changes', '官方放弃'],
+      ['Zebras', '斑马'],
+      ['Open', '打开'],
+      ['Open', '已打开'],
+      ['Loading zebra\u2026', '正在加载斑马…'],
+      ['Price is $AMOUNT$ for $NAME$ today', '$NAME$ 今日价格为 $$$AMOUNT$'],
+      ['Fix $NAME$', '修复 $NAME$'],
+      ['Read $START_LINK$the zebra docs$END_LINK$ first', '请先阅读$START_LINK$文档$END_LINK$'],
+      ['$COUNT$ zebras', '$COUNT$ 匹斑马'],
+      ['{N, plural, =1 {# hidden zebra} other {# hidden zebras}}', '{N, plural, =1 {# 匹隐藏斑马} other {# 匹隐藏斑马}}'],
+      ['{N, plural, other {In $START_MENU$# herds$END_MENU$}}', '{N, plural, other {在 $START_MENU$# 群$END_MENU$中}}'],
+      ['Untranslated zebra', 'Untranslated zebra'],
+      ['Downloads', '下载'],
+    ];
+    const catalog = (extra = []) => {
+      const en = {};
+      const zh = {};
+      [...pairs, ...extra].forEach(([e, z], i) => {
+        en[i] = msg(e);
+        zh[i] = msg(z);
+      });
+      for (let i = 0; i < 600; i++) {
+        en[`f${i}`] = msg(`Filler text ${i}`);
+        zh[`f${i}`] = msg(`填充文本 ${i}`);
+      }
+      return { 'i18n/en.json': en, 'i18n/zh-CN.json': zh };
+    };
+
+    const base = catalog();
+    const built = buildOfficialDict(base['i18n/en.json'], base['i18n/zh-CN.json']);
+    assert.equal(built.exact['Zebra panel'], '斑马面板');
+    assert.equal(built.exact['Loading zebra...'], '正在加载斑马…');
+    assert.equal(built.exact['1 hidden zebra'], '1 匹隐藏斑马');
+    for (const key of ['Open', 'Downloads', 'Untranslated zebra']) assert.equal(key in built.exact, false, key);
+    assert.deepEqual(built.ambiguous, [{ source: 'Open', translations: ['打开', '已打开'] }]);
+    assert.equal(built.stats.skipped.richText, 2);
+    assert.equal(built.stats.skipped.tooBroad, 1);
+    assert.equal(built.rules.length, 3);
+
+    const sandbox = { module: { exports: {} }, Set, Map, WeakMap, RegExp };
+    vm.runInNewContext(fs.readFileSync(path.join(PROJECT_DIR, 'runtime', 'dom_translator.js'), 'utf8'), sandbox);
+    const tr = sandbox.module.exports;
+    const maps = tr.buildExactMaps(built.exact);
+    const templates = tr.buildTemplateIndex(built.rules);
+    const translate = (text, extra) => tr.translateText(text, maps.exactMap, [], maps.lowerExactMap, { templates, ...extra });
+    assert.equal(translate(' Price is 5 for Tom today '), ' Tom 今日价格为 $5 ');
+    assert.equal(translate('1,234 zebras'), '1,234 匹斑马');
+    assert.equal(translate('12 hidden zebras'), '12 匹隐藏斑马');
+    assert.equal(translate('many zebras'), null);
+    assert.equal(translate('Fix login'), null);
+    const controlOnly = new Set(['Zebras']);
+    assert.equal(translate('Zebras', { controlOnly, inControl: false, allowShortWord: true }), null);
+    assert.equal(translate('Zebras', { controlOnly, inControl: true }), '斑马');
+
+    // 内嵌 ZIP 前后有其他数据和无关 ZIP 时仍能定位
+    const wrap = (files) => Buffer.concat([Buffer.from('MZ-head'), zip({ 'other.json': {} }), Buffer.from('gap'), zip(files), Buffer.from('tail')]);
+    assert.equal(readEmbeddedCatalogs(wrap({ 'i18n/en.json': {} })), null);
+    assert.equal(readEmbeddedCatalogs(wrap(base)).zh[0].message, '斑马面板');
+
+    const install = path.join(tmpRoot, 'official-install');
+    const data = path.join(tmpRoot, 'official-data');
+    const server = path.join(install, 'resources', 'bin', 'language_server.exe');
+    const opts = { installDir: install, dataDir: data, projectDir: PROJECT_DIR };
+    createSyntheticAsar(path.join(install, 'resources', 'app.asar'), '2.43.0');
+    assert.equal(syncRuntimeAndDicts(opts).official.action, 'unavailable');
+    fs.mkdirSync(path.dirname(server), { recursive: true });
+    fs.writeFileSync(server, wrap(base));
+    const serverSha = sha256File(server);
+    const first = syncRuntimeAndDicts(opts).official;
+    assert.equal(first.action, 'updated');
+    assert.equal(first.version, '2.43.0');
+    assert.equal(syncRuntimeAndDicts(opts).official.action, 'cached');
+    assert.equal(sha256File(server), serverSha, '不得修改 language_server.exe');
+
+    // 真实加载器合并结果：项目词典 > 官方译文 > 社区词库，个人词典最高
+    const loadPayload = () => {
+      const handlers = {};
+      let script = '';
+      const contents = {
+        getType: () => 'window',
+        getURL: () => 'http://127.0.0.1:1234/',
+        on: (name, fn) => (handlers[name] = fn),
+        executeJavaScript: (code) => {
+          script = code;
+          return Promise.resolve();
+        },
+      };
+      const electron = { app: { on: (_name, fn) => fn({}, contents) } };
+      const mods = { fs, os, path, electron };
+      vm.runInNewContext(fs.readFileSync(path.join(PROJECT_DIR, 'lib', 'zh_loader.cjs'), 'utf8'), {
+        require: (name) => mods[name],
+        process: { env: { ANTIGRAVITY_ZH_HOME: data } },
+      });
+      handlers['dom-ready']();
+      const marker = 'api.installDomTranslator(';
+      const start = script.lastIndexOf(marker) + marker.length;
+      return JSON.parse(script.slice(start, script.indexOf(');\n  }', start)));
+    };
+    const customPath = path.join(data, 'dicts', 'custom.json');
+    let payload = loadPayload();
+    assert.equal(payload.exact[communityOnly], '官方译文优先');
+    assert.equal(payload.exact['Discard Changes'], '放弃更改');
+    assert.deepEqual(payload.controlOnly, ['Zebras']);
+    assert.equal(payload.templates.length, 3);
+    fs.writeFileSync(customPath, JSON.stringify({ Zebras: '自定斑马' }), 'utf8');
+    payload = loadPayload();
+    assert.equal(payload.exact.Zebras, '自定斑马');
+    assert.deepEqual(payload.controlOnly, []);
+
+    // 新版客户端：轮换英文清单，并在报告中列出新增漏译
+    fs.writeFileSync(server, wrap(catalog([['Brand new giraffe', 'Brand new giraffe']])));
+    assert.equal(refreshOfficialCatalog({ ...opts, version: '2.44.0' }).action, 'updated');
+    const report = analyzeCoverage(data);
+    assert.equal(report.previousVersion, '2.43.0');
+    assert.equal(report.addedCount, 1);
+    assert.deepEqual(report.added, [{ source: 'Brand new giraffe' }]);
+    assert.ok(report.missing.some((item) => item.source === 'Untranslated zebra'));
+    assert.ok(report.covered > report.coveredWithoutOfficial);
+    assert.ok(formatReport(report).includes('Brand new giraffe'));
+
+    // 解析失败保留上一次结果；关闭选项后加载器忽略官方译文
+    const exactPath = path.join(data, 'official', 'exact.json');
+    const before = sha256File(exactPath);
+    fs.writeFileSync(server, wrap({ 'i18n/en.json': { a: msg('A') }, 'i18n/zh-CN.json': { a: msg('甲') } }));
+    assert.equal(refreshOfficialCatalog(opts).action, 'failed');
+    assert.equal(sha256File(exactPath), before);
+    fs.writeFileSync(path.join(data, 'config.json'), JSON.stringify({ useOfficialCatalog: false }), 'utf8');
+    assert.equal(refreshOfficialCatalog(opts).action, 'disabled');
+    payload = loadPayload();
+    assert.equal('Zebra panel' in payload.exact, false);
+    assert.equal(payload.templates.length, 0);
+
+    // 旧版加载器会读取 dicts/ 下所有 JSON，官方译文不得出现在那里
+    const projectDicts = fs.readdirSync(path.join(PROJECT_DIR, 'dicts'));
+    assert.deepEqual(fs.readdirSync(path.join(data, 'dicts')).sort(), [...projectDicts, 'custom.json'].sort());
   });
 
   console.log('\n全部自动化测试通过（沙盒内操作，未对真实安装目录做任何写入）。');

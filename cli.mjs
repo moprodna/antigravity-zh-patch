@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 // 当通过 Antigravity.exe (ELECTRON_RUN_AS_NODE=1) 运行时，关闭 Electron 对 .asar 文件的虚拟文件系统拦截
 process.noAsar = true;
 import { updateCommunityDicts } from './lib/community_dicts.mjs';
+import { writeCoverageReport } from './lib/coverage_report.mjs';
 import { DEFAULT_MAX_BACKUPS, getStatus, patchAntigravity, pruneOldBackups, restoreAntigravity, syncRuntimeAndDicts } from './lib/patcher.mjs';
 import { rememberCommunityUpdate, shouldCheckReleaseSync, syncDictsFromRelease } from './lib/release_dicts.mjs';
 import { resolveDataDir } from './lib/safety.mjs';
@@ -101,6 +102,8 @@ Antigravity 2.0 Windows 轻量中文补丁
   sync-dicts          仅同步外置词典与运行时脚本到用户目录（无需重打 app.asar）
   update-dicts        从 MIT 开源社区纯 JSON 词库同步翻译并同步到用户目录
   sync-release-dicts  从 GitHub Releases 自动检查并同步最新随包词典到用户目录
+  sync-official       从本机客户端重新提取官方中文译文（只读客户端，仅写入用户目录）
+  report              对照本机客户端的官方英文清单，生成漏译报告
   prune-backups       清理多余的历史原版备份文件（自动保护当前在用原版）
   check-update        检查是否因官方自动更新导致补丁失效（返回码 2 表示需重新 patch）
 
@@ -157,6 +160,20 @@ function formatFuseLabel(fuse) {
   }
 }
 
+function describeOfficial(official) {
+  switch (official.action) {
+    case 'updated':
+    case 'cached':
+      return `${official.stats.exact} 条固定译文、${official.stats.templates} 条带变量译文（客户端 ${official.version}）`;
+    case 'disabled':
+      return '已在 config.json 中关闭';
+    case 'unavailable':
+      return '当前客户端未内置，使用社区词典';
+    default:
+      return `提取失败，已保留现有词典（${official.error}）`;
+  }
+}
+
 async function main() {
   const opts = parseArgs(process.argv);
   if (opts.help) {
@@ -208,6 +225,28 @@ async function main() {
     console.log('[成功] 已同步外置词典与运行时翻译引擎（custom.json 与 config.json 已保留）。');
     console.log(`词典目录: ${res.dictsDir}`);
     console.log(`同步文件: ${res.copiedDicts.join(', ')}`);
+    return;
+  }
+
+  if (opts.command === 'sync-official' || opts.command === 'report') {
+    const res = syncRuntimeAndDicts({ ...commonOpts, forceOfficial: opts.command === 'sync-official' });
+    console.log(`官方译文  : ${describeOfficial(res.official)}`);
+    if (res.official.action === 'failed') process.exitCode = 1;
+    if (opts.command === 'sync-official') return;
+
+    const report = writeCoverageReport(res.dataDir);
+    if (!report) {
+      console.log('[提示] 没有可用的官方英文清单，无法生成漏译报告。');
+      process.exitCode = 1;
+      return;
+    }
+    const ratio = (n) => `${n} / ${report.checked}（${((n / report.checked) * 100).toFixed(1)}%）`;
+    console.log(`仅项目词典: ${ratio(report.coveredWithoutOfficial)}`);
+    console.log(`当前可匹配: ${ratio(report.covered)}`);
+    if (report.previousVersion !== null) {
+      console.log(`较上一版  : 新增 ${report.addedCount} 条，其中 ${report.added.length} 条未覆盖`);
+    }
+    console.log(`报告位置  : ${report.reportPath}`);
     return;
   }
 
@@ -340,6 +379,7 @@ async function main() {
         console.log('[提示] 检测到新版主进程加载器，但未找到唯一匹配的原版备份，已安全保留现有加载器。');
       }
       console.log(`词典目录: ${res.syncRes.dictsDir}`);
+      console.log(`官方译文: ${describeOfficial(res.syncRes.official)}`);
       console.log('提示: 若 Antigravity 正在运行，按 Ctrl+R / 重启窗口即可读取最新词典；Ctrl+Alt+L 可切换中英文。');
       return;
     }
@@ -352,6 +392,7 @@ async function main() {
     console.log(`注入加载器: ${res.loaderEntry}`);
     console.log(`原版备份  : ${res.backupPath}`);
     console.log(`词典目录  : ${res.syncRes.dictsDir}`);
+    console.log(`官方译文  : ${describeOfficial(res.syncRes.official)}`);
     console.log(`完整性验证: ${res.verifyRes.verifiedHashes} 个文件 SHA-256 校验通过`);
     if (res.pruneRes && res.pruneRes.removed > 0) {
       console.log(`备份清理  : 已自动清理 ${res.pruneRes.removed} 份旧版备份（当前保留 ${res.pruneRes.kept} 份）`);
