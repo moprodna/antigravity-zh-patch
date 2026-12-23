@@ -105,7 +105,7 @@ Antigravity 2.0 Windows 轻量中文补丁
   sync-official       从本机客户端重新提取官方中文译文（只读客户端，仅写入用户目录）
   report              对照本机客户端的官方英文清单，生成漏译报告
   prune-backups       清理多余的历史原版备份文件（自动保护当前在用原版）
-  check-update        检查是否因官方自动更新导致补丁失效（返回码 2 表示需重新 patch）
+  check-update        检查补丁是否失效或过期（返回码 2 表示需重新 patch）
 
 选项：
   --install-dir <dir>     指定 Antigravity 安装目录
@@ -169,9 +169,22 @@ function describeOfficial(official) {
       return '已在 config.json 中关闭';
     case 'unavailable':
       return '当前客户端未内置，使用社区词典';
+    case 'missing':
+      return '尚未提取，运行 patch.bat 后生成';
     default:
       return `提取失败，已保留现有词典（${official.error}）`;
   }
+}
+
+function describePatch(st) {
+  const current = `v${st.toolVersion || '未知'}`;
+  if (!st.patch) return `未安装（当前文件夹为 ${current}）`;
+  const { installedToolVersion, newerInstalled, outdated, loaderUpgradeBlocked } = st.patch;
+  const installed = installedToolVersion ? `v${installedToolVersion}` : 'v1.1.0 或更早';
+  if (newerInstalled) return `${installed}（比当前文件夹的 ${current} 新，不会自动降级）`;
+  if (outdated) return `${installed}，可升级到 ${current}`;
+  if (loaderUpgradeBlocked) return `${installed}，加载器无法升级到 ${current}（找不到对应的原版备份，请重新安装客户端后再打补丁）`;
+  return `${installed}（已是当前文件夹的版本）`;
 }
 
 async function main() {
@@ -195,7 +208,9 @@ async function main() {
       process.exitCode = 1;
       return;
     }
-    console.log(`版本       : ${st.version}`);
+    console.log(`补丁版本   : ${describePatch(st)}`);
+    console.log(`官方译文   : ${describeOfficial(st.official)}`);
+    console.log(`客户端版本 : ${st.version}`);
     console.log(`安装目录   : ${st.installDir}`);
     console.log(`词典目录   : ${st.dataDir}`);
     console.log(`主入口     : ${st.mainEntry}`);
@@ -211,6 +226,11 @@ async function main() {
       if (st.state === 'needs-repatch' || (opts.orUnpatched && st.state === 'unpatched')) {
         console.log('\n[提示] 检测到当前客户端需要应用或重新适配汉化补丁，请退出 Antigravity 后运行 patch。');
         process.exitCode = 2;
+      } else if (st.state === 'patched' && st.patch.outdated) {
+        // 客户端运行时无法替换文件，留到下次启动再升级
+        const running = st.running.running;
+        console.log(`\n[提示] 已安装的补丁不是最新版本，${running ? '退出 Antigravity 后重新启动即可升级' : '请运行 patch 升级'}。`);
+        if (!running) process.exitCode = 2;
       } else if (st.state === 'fuse-blocked') {
         process.exitCode = 3;
       }
@@ -301,6 +321,7 @@ async function main() {
 
     console.log(`[成功] 已从 GitHub Release (${res.tag}) 同步最新词典到 ${res.dataDir}！`);
     console.log(`更新文件  : ${res.updatedFiles.join(', ')}`);
+    console.log(`完整性校验: ${res.verified ? 'SHA-256 一致' : '未取得官方校验值，仅完成格式检查'}`);
     if (res.backupPath) {
       console.log(`旧版备份  : ${res.backupPath}`);
     }

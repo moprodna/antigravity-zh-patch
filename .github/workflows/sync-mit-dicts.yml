@@ -124,5 +124,6 @@ jobs:
           [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
           [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
           $zipPath = Join-Path (Get-Location) 'dist\antigravity-zh-patch-win.zip'
+          $sumsPath = Join-Path (Get-Location) 'dist\SHA256SUMS.txt'
           $notesPath = Join-Path $env:RUNNER_TEMP 'release-notes.md'
-          gh release create "$env:NEXT_TAG" "$zipPath" --title "$env:NEXT_TAG — 自动同步上游 MIT 词库" --notes-file "$notesPath"
+          gh release create "$env:NEXT_TAG" "$zipPath" "$sumsPath" --title "$env:NEXT_TAG — 自动同步上游 MIT 词库" --notes-file "$notesPath"

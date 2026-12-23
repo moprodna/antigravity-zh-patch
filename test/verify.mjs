@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -940,6 +941,8 @@ try {
     assert.equal(JSON.parse(extracted['00_community_zh.json'])['Clone from Remote'], '从远程克隆');
 
     let downloadHits = 0;
+    let releaseInfo = null;
+    let checksums = null;
     const server = http.createServer((req, res) => {
       if (req.url === '/test-owner/test-repo/releases/latest') {
         res.statusCode = 302;
@@ -958,6 +961,14 @@ try {
         res.setHeader('Content-Type', 'application/zip');
         res.setHeader('Content-Length', String(zipPayload.length));
         res.end(zipPayload);
+        return;
+      }
+      const extra = {
+        '/repos/test-owner/test-repo/releases/tags/v9.9.9': releaseInfo,
+        '/test-owner/test-repo/releases/download/v9.9.9/SHA256SUMS.txt': checksums,
+      }[req.url];
+      if (extra) {
+        res.end(extra);
         return;
       }
       res.statusCode = 404;
@@ -1061,6 +1072,32 @@ try {
       });
       assert.equal(sync4.action, 'disabled');
       assert.equal(downloadHits, 4);
+
+      // 5) SHA-256 校验：API digest 优先，其次 SHA256SUMS.txt；不一致时不改动词典，缺失时降级
+      assert.equal(JSON.parse(fs.readFileSync(statePath, 'utf8')).verified, undefined);
+      assert.equal(sync1.verified, false);
+      const zipSha = crypto.createHash('sha256').update(zipPayload).digest('hex');
+      const syncWith = async (name) => {
+        const dataDir = path.join(tmpRoot, `release-verify-${name}`);
+        const res = await syncDictsFromRelease({ dataDir, repo: 'test-owner/test-repo', baseUrl, apiBaseUrl: baseUrl });
+        return { res, dataDir };
+      };
+      const assetName = 'antigravity-zh-patch-win.zip';
+      releaseInfo = JSON.stringify({ assets: [{ name: assetName, digest: `sha256:${zipSha}` }] });
+      checksums = `${'0'.repeat(64)}  ${assetName}\n`;
+      assert.equal((await syncWith('api')).res.verified, true);
+      releaseInfo = JSON.stringify({ assets: [{ name: assetName, digest: null }] });
+      checksums = `${zipSha}  ${assetName}\n`;
+      assert.equal((await syncWith('sums')).res.verified, true);
+      checksums = `${'0'.repeat(64)}  ${assetName}\n`;
+      await assert.rejects(syncWith('mismatch'), /SHA-256 校验失败/);
+      assert.equal(fs.existsSync(path.join(tmpRoot, 'release-verify-mismatch', 'dicts')), false);
+
+      // 升级补丁时保留合并过扩展来源的词库
+      fs.writeFileSync(statePath, '{}');
+      fs.writeFileSync(path.join(relDataDir, 'config.json'), JSON.stringify({ autoUpdateIncludeAllSources: true }), 'utf8');
+      syncRuntimeAndDicts({ dataDir: relDataDir });
+      assert.equal(JSON.parse(fs.readFileSync(communityFile, 'utf8')).Manual, '个人扩展');
       console.log('[PASS] GitHub Release 词库内存解压校验、24 小时冷却与安全更新闭环验证');
     } finally {
       await new Promise((resolve) => server.close(resolve));
@@ -1321,6 +1358,97 @@ try {
     // 旧版加载器会读取 dicts/ 下所有 JSON，官方译文不得出现在那里
     const projectDicts = fs.readdirSync(path.join(PROJECT_DIR, 'dicts'));
     assert.deepEqual(fs.readdirSync(path.join(data, 'dicts')).sort(), [...projectDicts, 'custom.json'].sort());
+  });
+
+  runTest('补丁过期检测、防降级、版本记录、损坏记录保护与右键菜单翻译验证', () => {
+    const install = path.join(tmpRoot, 'outdated-install');
+    const data = path.join(tmpRoot, 'outdated-data');
+    const proj = path.join(tmpRoot, 'outdated-proj');
+    const manifestPath = path.join(data, 'manifest.json');
+    const asar = path.join(install, 'resources', 'app.asar');
+    createSyntheticAsar(asar, '2.43.0');
+    fs.writeFileSync(path.join(install, 'Antigravity.exe'), Buffer.from('MZ-dummy-exe'));
+    for (const dir of ['lib', 'runtime', 'dicts']) fs.cpSync(path.join(PROJECT_DIR, dir), path.join(proj, dir), { recursive: true });
+    fs.copyFileSync(path.join(PROJECT_DIR, 'cli.mjs'), path.join(proj, 'cli.mjs'));
+    const setVersion = (version) => fs.writeFileSync(path.join(proj, 'package.json'), JSON.stringify({ version, type: 'module' }));
+    const opts = { installDir: install, dataDir: data, projectDir: proj, skipProcessCheck: true };
+    const patchInfo = () => getStatus(opts).patch;
+    const checkUpdate = () => {
+      const env = { ...process.env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
+      try {
+        execFileSync(process.execPath, [path.join(proj, 'cli.mjs'), 'check-update', '--or-unpatched', '--install-dir', install, '--data-dir', data], { env, stdio: 'pipe' });
+        return 0;
+      } catch (err) {
+        return err.status;
+      }
+    };
+
+    setVersion('1.2.0');
+    assert.equal(getStatus(opts).patch, null);
+    patchAntigravity(opts);
+    assert.equal(patchInfo().installedToolVersion, '1.2.0');
+    assert.equal(patchInfo().outdated, false);
+    assert.equal(checkUpdate(), 0);
+
+    // 模拟 v1.1.0 及更早的记录：没有工具版本
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    delete manifest.lastPatched.toolVersion;
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    assert.equal(patchInfo().outdated, true);
+    assert.equal(checkUpdate(), 2);
+    assert.equal(patchAntigravity(opts).action, 'already-patched');
+    assert.equal(checkUpdate(), 0);
+
+    // 翻译引擎或加载器变化都应触发升级，升级一次后不再重复
+    fs.appendFileSync(path.join(proj, 'runtime', 'dom_translator.js'), '\n// new runtime\n');
+    assert.equal(checkUpdate(), 2);
+    patchAntigravity(opts);
+    assert.equal(checkUpdate(), 0);
+    fs.appendFileSync(path.join(proj, 'lib', 'zh_loader.cjs'), '\n// new loader\n');
+    setVersion('1.10.0');
+    assert.equal(checkUpdate(), 2);
+    assert.equal(patchAntigravity(opts).action, 'upgraded-loader');
+    assert.equal(patchInfo().installedToolVersion, '1.10.0');
+    assert.equal(checkUpdate(), 0);
+
+    // 旧文件夹的快捷方式不得把新补丁降级
+    fs.appendFileSync(path.join(proj, 'lib', 'zh_loader.cjs'), '\n// older loader\n');
+    setVersion('1.9.0');
+    assert.equal(patchInfo().newerInstalled, true);
+    assert.equal(checkUpdate(), 0);
+
+    // 缺少原版备份时不反复尝试，只报告无法升级
+    setVersion('1.11.0');
+    const good = fs.readFileSync(manifestPath, 'utf8');
+    fs.writeFileSync(manifestPath, JSON.stringify({ ...JSON.parse(good), backups: [] }));
+    assert.equal(patchInfo().loaderUpgradeBlocked, true);
+    assert.equal(checkUpdate(), 0);
+
+    // 损坏的记录另存后再写入
+    fs.writeFileSync(manifestPath, good);
+    assert.equal(restoreAntigravity(opts).action, 'restored');
+    fs.writeFileSync(manifestPath, '{"backups": [');
+    assert.equal(patchAntigravity(opts).action, 'patched');
+    const corrupt = fs.readdirSync(data).filter((f) => f.startsWith('manifest.json.corrupt-'));
+    assert.equal(corrupt.length, 1);
+    assert.equal(fs.readFileSync(path.join(data, corrupt[0]), 'utf8'), '{"backups": [');
+    assert.equal(fs.readdirSync(data).some((f) => f.includes('.tmp-')), false);
+
+    // 只写 role 的编辑菜单得到中文，role 保留；顶级菜单角色不受影响
+    let built = null;
+    const Menu = { buildFromTemplate: (template) => (built = template) };
+    const mods = { fs, os, path, electron: { Menu, app: { on: () => {} } } };
+    vm.runInNewContext(fs.readFileSync(path.join(PROJECT_DIR, 'lib', 'zh_loader.cjs'), 'utf8'), {
+      require: (name) => mods[name],
+      process: { env: { ANTIGRAVITY_ZH_HOME: data } },
+    });
+    Menu.buildFromTemplate([{ role: 'copy', enabled: true }, { role: 'selectAll' }, { role: 'editMenu' }, { type: 'separator' }]);
+    assert.deepEqual(JSON.parse(JSON.stringify(built)), [
+      { role: 'copy', enabled: true, label: '复制' },
+      { role: 'selectAll', label: '全选' },
+      { role: 'editMenu' },
+      { type: 'separator' },
+    ]);
   });
 
   console.log('\n全部自动化测试通过（沙盒内操作，未对真实安装目录做任何写入）。');

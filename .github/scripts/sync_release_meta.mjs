@@ -215,6 +215,8 @@ async function runFinalizeZip(zipPath, extractedDir, notesOutPath) {
 
   fs.mkdirSync(path.dirname(path.resolve(notesOutPath)), { recursive: true });
   fs.writeFileSync(notesOutPath, lines.join('\n'), 'utf8');
+  // 客户端无法访问 GitHub API 时，用这份附件校验下载的压缩包
+  fs.writeFileSync(path.join(path.dirname(zipPath), 'SHA256SUMS.txt'), `${sha256}  ${path.basename(zipPath)}\n`, 'utf8');
 
   appendGithubOutputs({
     zip_sha256: sha256,
