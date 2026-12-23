@@ -209,7 +209,7 @@ function describePatch(st) {
   const { installedToolVersion, newerInstalled, outdated, loaderUpgradeBlocked } = st.patch;
   const installed = installedToolVersion ? `v${installedToolVersion}` : 'v1.1.0 或更早';
   if (newerInstalled) return `${installed}（比当前文件夹的 ${current} 新，不会自动降级）`;
-  if (outdated) return `${installed}，可升级到 ${current}`;
+  if (outdated) return `未升级，当前 ${installed}，新版 ${current} 尚未生效`;
   if (loaderUpgradeBlocked) return `${installed}，加载器无法升级到 ${current}（找不到对应的原版备份，请重新安装客户端后再打补丁）`;
   return `${installed}（已是当前文件夹的版本）`;
 }

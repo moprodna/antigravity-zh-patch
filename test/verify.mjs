@@ -1434,6 +1434,20 @@ try {
     assert.equal(patchInfo().outdated, false);
     assert.equal(checkUpdate(), 0);
 
+    // 过期时 status 明确写出尚未升级
+    const statusText = (record) => {
+      const saved = fs.readFileSync(manifestPath, 'utf8');
+      const m = JSON.parse(saved);
+      m.lastPatched.toolVersion = record;
+      fs.writeFileSync(manifestPath, JSON.stringify(m));
+      const env = { ...process.env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
+      const out = spawnSync(process.execPath, [path.join(proj, 'cli.mjs'), 'status', '--install-dir', install, '--data-dir', data], { env, encoding: 'utf8' }).stdout;
+      fs.writeFileSync(manifestPath, saved);
+      return /补丁版本\s*: (.+)/.exec(out)[1].trim();
+    };
+    assert.equal(statusText('1.1.1'), '未升级，当前 v1.1.1，新版 v1.2.0 尚未生效');
+    assert.equal(statusText('1.2.0'), 'v1.2.0（已是当前文件夹的版本）');
+
     // 模拟 v1.1.0 及更早的记录：没有工具版本
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     delete manifest.lastPatched.toolVersion;
