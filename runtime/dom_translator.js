@@ -162,18 +162,55 @@
     return index;
   }
 
-  function translateByTemplate(text, index) {
+  function templateCandidates(text, index) {
     var words = text.match(/[A-Za-z]+/g);
-    if (!words) return null;
-    var keys = ['h:' + words[0], 't:' + words[words.length - 1]];
-    for (var i = 0; i < keys.length; i++) {
-      var rules = index.get(keys[i]);
-      if (!rules) continue;
-      for (var j = 0; j < rules.length; j++) {
-        if (rules[j].re.test(text)) return text.replace(rules[j].re, rules[j].replace);
-      }
+    if (!words) return [];
+    return (index.get('h:' + words[0]) || []).concat(index.get('t:' + words[words.length - 1]) || []);
+  }
+
+  function countMatches(text, re) {
+    var found = String(text || '').match(re);
+    return found ? found.length : 0;
+  }
+
+  /**
+   * 变量中含中文的英文界面文案，例如 Couldn't connect to 我的项目。
+   * 中文必须全部落在变量位置，且变量之外至少有 3 个固定英文词，避免误译用户或 AI 写的混合文本。
+   */
+  function isSafeMixedMatch(match) {
+    var captured = match.slice(1).join(' ');
+    return (
+      countMatches(captured, /[一-鿿]/g) === countMatches(match[0], /[一-鿿]/g) &&
+      countMatches(match[0], /[A-Za-z]{2,}/g) - countMatches(captured, /[A-Za-z]{2,}/g) >= 3
+    );
+  }
+
+  function applyRule(rule, text, mixed) {
+    rule.re.lastIndex = 0;
+    var match = rule.re.exec(text);
+    if (!match || (mixed && !isSafeMixedMatch(match))) return null;
+    rule.re.lastIndex = 0;
+    var result = text.replace(rule.re, rule.replace);
+    if (result === text) return null;
+    var fixedLength = match[0].length;
+    for (var i = 1; i < match.length; i++) fixedLength -= (match[i] || '').length;
+    return { text: result, fixedLength: fixedLength };
+  }
+
+  /**
+   * 动态规则取第一条命中，再与官方模板比较，采用固定文字更多（更具体）的一条；同样具体时沿用动态规则。
+   */
+  function translateByRules(text, regexRules, templates, mixed) {
+    var best = null;
+    for (var i = 0; i < regexRules.length && !best; i++) {
+      best = applyRule(regexRules[i], text, mixed);
     }
-    return null;
+    var candidates = templates ? templateCandidates(text, templates) : [];
+    for (var j = 0; j < candidates.length; j++) {
+      var hit = applyRule(candidates[j], text, mixed);
+      if (hit && (!best || hit.fixedLength > best.fixedLength)) best = hit;
+    }
+    return best ? best.text : null;
   }
 
   function normalizeLookupKey(str) {
@@ -250,6 +287,10 @@
           return lead + mt[1] + mt[2] + ' 轮对话' + trail;
         }
       }
+      if (core.length <= 240 && !/[\r\n]/.test(core) && countMatches(core, /[A-Za-z]{2,}/g) >= 3) {
+        var mixed = translateByRules(normalizeLookupKey(core), regexRules, options && options.templates, true);
+        if (mixed !== null) return lead + mixed + trail;
+      }
       return null;
     }
 
@@ -276,22 +317,9 @@
       }
     }
 
-    if (normCore.length <= 240 && regexRules.length > 0) {
-      for (var i = 0; i < regexRules.length; i++) {
-        var rule = regexRules[i];
-        rule.re.lastIndex = 0;
-        if (rule.re.test(normCore)) {
-          rule.re.lastIndex = 0;
-          var replaced = normCore.replace(rule.re, rule.replace);
-          if (replaced !== normCore) {
-            return lead + replaced + trail;
-          }
-        }
-      }
-    }
-    if (normCore.length <= 240 && options && options.templates && options.templates.size > 0) {
-      var byTemplate = translateByTemplate(normCore, options.templates);
-      if (byTemplate !== null) return lead + byTemplate + trail;
+    if (normCore.length <= 240) {
+      var dynamic = translateByRules(normCore, regexRules, options && options.templates, false);
+      if (dynamic !== null) return lead + dynamic + trail;
     }
     return null;
   }

@@ -7,7 +7,7 @@ process.noAsar = true;
 import { updateCommunityDicts } from './lib/community_dicts.mjs';
 import { writeCoverageReport } from './lib/coverage_report.mjs';
 import { DEFAULT_MAX_BACKUPS, getStatus, patchAntigravity, pruneOldBackups, restoreAntigravity, syncRuntimeAndDicts } from './lib/patcher.mjs';
-import { rememberCommunityUpdate, shouldCheckReleaseSync, syncDictsFromRelease } from './lib/release_dicts.mjs';
+import { DEFAULT_RELEASE_REPO, rememberCommunityUpdate, shouldCheckReleaseSync, syncDictsFromRelease } from './lib/release_dicts.mjs';
 import { resolveDataDir } from './lib/safety.mjs';
 
 function parseArgs(argv) {
@@ -176,6 +176,8 @@ function describeOfficial(official) {
   }
 }
 
+const describeToolUpdate = (tag) => `发现新版 ${tag}，下载：https://github.com/${DEFAULT_RELEASE_REPO}/releases/latest`;
+
 function describePatch(st) {
   const current = `v${st.toolVersion || '未知'}`;
   if (!st.patch) return `未安装（当前文件夹为 ${current}）`;
@@ -209,6 +211,7 @@ async function main() {
       return;
     }
     console.log(`补丁版本   : ${describePatch(st)}`);
+    if (st.toolUpdate) console.log(`工具更新   : ${describeToolUpdate(st.toolUpdate)}`);
     console.log(`官方译文   : ${describeOfficial(st.official)}`);
     console.log(`客户端版本 : ${st.version}`);
     console.log(`安装目录   : ${st.installDir}`);
@@ -321,6 +324,7 @@ async function main() {
 
     console.log(`[成功] 已从 GitHub Release (${res.tag}) 同步最新词典到 ${res.dataDir}！`);
     console.log(`更新文件  : ${res.updatedFiles.join(', ')}`);
+    if (res.toolUpdate) console.log(`工具更新  : ${describeToolUpdate(res.toolUpdate)}`);
     console.log(`完整性校验: ${res.verified ? 'SHA-256 一致' : '未取得官方校验值，仅完成格式检查'}`);
     if (res.backupPath) {
       console.log(`旧版备份  : ${res.backupPath}`);

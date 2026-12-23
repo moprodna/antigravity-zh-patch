@@ -26,6 +26,7 @@ import { buildOfficialDict, readEmbeddedCatalogs, refreshOfficialCatalog } from 
 import { getStatus, injectHookIntoMain, PATCH_MARKER, patchAntigravity, pruneOldBackups, restoreAntigravity, syncRuntimeAndDicts } from '../lib/patcher.mjs';
 import {
   extractDictsFromZipBuffer,
+  readToolUpdate,
   rememberCommunityUpdate,
   resolveLatestReleaseTag,
   shouldCheckReleaseSync,
@@ -926,7 +927,7 @@ try {
       return Buffer.concat([...localParts, cdBuf, eocd]);
     };
 
-    const zipPayload = buildTestZipBuffer([
+    let zipPayload = buildTestZipBuffer([
       { name: 'dicts/00_community_zh.json', data: JSON.stringify({ 'Clone from Remote': '从远程克隆' }), deflate: true },
       { name: 'dicts\\regex_rules.json', data: JSON.stringify([{ pattern: '^(\\d+) turns?$', replace: '$1 个轮次' }]), deflate: false },
       { name: 'dicts/custom.json', data: JSON.stringify({ MyKey: '恶意覆盖' }), deflate: true },
@@ -1092,6 +1093,26 @@ try {
       checksums = `${'0'.repeat(64)}  ${assetName}\n`;
       await assert.rejects(syncWith('mismatch'), /SHA-256 校验失败/);
       assert.equal(fs.existsSync(path.join(tmpRoot, 'release-verify-mismatch', 'dicts')), false);
+
+      // 6) 工具新版提示：脚本有变化才提示，仅词库变化或换行符不同不提示
+      assert.equal(sync1.toolUpdate, 'v9.9.9');
+      assert.equal(readToolUpdate(path.join(tmpRoot, 'release-verify-api'), '1.0.0'), 'v9.9.9');
+      assert.equal(readToolUpdate(path.join(tmpRoot, 'release-verify-api'), '9.9.9'), null);
+      const toolFiles = ['', 'lib/', 'runtime/'].flatMap((dir) =>
+        fs.readdirSync(path.join(PROJECT_DIR, dir)).filter((n) => dir || n === 'cli.mjs' || n.endsWith('.bat')).map((n) => dir + n)
+      );
+      checksums = null;
+      zipPayload = buildTestZipBuffer([
+        { name: 'dicts/common.json', data: JSON.stringify({ 'Only dict': '仅词库' }), deflate: true },
+        ...toolFiles.map((name) => ({
+          name,
+          data: fs.readFileSync(path.join(PROJECT_DIR, name), 'utf8').replace(/\r\n/g, '\n').replace(/\n/g, '\r\n'),
+          deflate: true,
+        })),
+      ]);
+      const dictOnly = await syncWith('dict-only');
+      assert.equal(dictOnly.res.action, 'updated');
+      assert.equal(dictOnly.res.toolUpdate, null);
 
       // 升级补丁时保留合并过扩展来源的词库
       fs.writeFileSync(statePath, '{}');
@@ -1273,6 +1294,28 @@ try {
     assert.equal(translate('12 hidden zebras'), '12 匹隐藏斑马');
     assert.equal(translate('many zebras'), null);
     assert.equal(translate('Fix login'), null);
+    // 变量中含中文：骨架完整时翻译，固定词不足、中文落在变量之外或多行文本保持原文
+    assert.equal(translate(' Price is 5 for 我的项目 today '), ' 我的项目 今日价格为 $5 ');
+    assert.equal(translate('Price is 5 for 项目 A today'), '项目 A 今日价格为 $5');
+    for (const text of ['Fix 登录问题', '价格 Price is 5 for Tom today', 'Price is 5 for 甲\n乙 today', '请看 Zebra panel 的说明', '项目 A 今日价格为 $5']) {
+      assert.equal(translate(text), null, text);
+    }
+    // 多条规则同时命中时采用固定文字最多的一条；同样具体时沿用动态规则
+    const overlap = tr.buildTemplateIndex([
+      { key: 'h:Delete', pattern: '^Delete (.+?)\\?$', replace: '删除“$1”？' },
+      { key: 'h:Delete', pattern: '^Delete the workspace (.+?)\\?$', replace: '删除工作区 $1？' },
+    ]);
+    const pick = (text, rules) => tr.translateText(text, maps.exactMap, tr.compileRegexRules(rules), maps.lowerExactMap, { templates: overlap });
+    assert.equal(pick('Delete the workspace Tom?', []), '删除工作区 Tom？');
+    assert.equal(pick('Delete Tom?', []), '删除“Tom”？');
+    assert.equal(pick('Delete the workspace Tom?', [{ pattern: '^Delete (.+)$', replace: '移除 $1' }]), '删除工作区 Tom？');
+    assert.equal(pick('Delete Tom?', [{ pattern: '^Delete (.+)\\?$', replace: '移除 $1？' }]), '移除 Tom？');
+    const mixedRules = tr.compileRegexRules([
+      { pattern: '^Failed to open (.+)$', replace: '无法打开 $1' },
+      { pattern: '^Open (.+)$', replace: '打开 $1' },
+    ]);
+    assert.equal(tr.translateText('Failed to open 报告.md', maps.exactMap, mixedRules, maps.lowerExactMap), '无法打开 报告.md');
+    assert.equal(tr.translateText('Open the big 报告', maps.exactMap, mixedRules, maps.lowerExactMap), null);
     const controlOnly = new Set(['Zebras']);
     assert.equal(translate('Zebras', { controlOnly, inControl: false, allowShortWord: true }), null);
     assert.equal(translate('Zebras', { controlOnly, inControl: true }), '斑马');
@@ -1410,6 +1453,16 @@ try {
     assert.equal(patchAntigravity(opts).action, 'upgraded-loader');
     assert.equal(patchInfo().installedToolVersion, '1.10.0');
     assert.equal(checkUpdate(), 0);
+
+    // 仅换行符不同不算过期
+    for (const file of ['lib/zh_loader.cjs', 'runtime/dom_translator.js']) {
+      const target = path.join(proj, file);
+      const text = fs.readFileSync(target, 'utf8').replace(/\r\n/g, '\n');
+      fs.writeFileSync(target, text.replace(/\n/g, '\r\n'));
+    }
+    assert.equal(patchInfo().outdated, false);
+    assert.equal(patchAntigravity(opts).action, 'already-patched');
+    assert.equal(fs.readFileSync(path.join(data, 'runtime', 'dom_translator.js'), 'utf8').includes('\r'), false);
 
     // 旧文件夹的快捷方式不得把新补丁降级
     fs.appendFileSync(path.join(proj, 'lib', 'zh_loader.cjs'), '\n// older loader\n');
