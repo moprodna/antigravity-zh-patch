@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 // 当通过 Antigravity.exe (ELECTRON_RUN_AS_NODE=1) 运行时，关闭 Electron 对 .asar 文件的虚拟文件系统拦截
@@ -21,6 +21,7 @@ function parseArgs(argv) {
   let force = false;
   let quiet = false;
   let background = false;
+  let notify = false;
   let cooldownHours;
   let keep;
   let help = false;
@@ -76,6 +77,8 @@ function parseArgs(argv) {
       force = true;
     } else if (a === '--quiet') {
       quiet = true;
+    } else if (a === '--notify') {
+      notify = true;
     } else if (a === '--background') {
       background = true;
     } else if (a.startsWith('-')) {
@@ -85,7 +88,7 @@ function parseArgs(argv) {
     }
   }
 
-  return { command, installDir, dataDir, allSources, localOnly, orUnpatched, force, quiet, background, cooldownHours, keep, help };
+  return { command, installDir, dataDir, allSources, localOnly, orUnpatched, force, quiet, background, notify, cooldownHours, keep, help };
 }
 
 function printHelp() {
@@ -105,7 +108,7 @@ Antigravity 2.0 Windows 轻量中文补丁
   sync-official       从本机客户端重新提取官方中文译文（只读客户端，仅写入用户目录）
   report              对照本机客户端的官方英文清单，生成漏译报告
   prune-backups       清理多余的历史原版备份文件（自动保护当前在用原版）
-  check-update        检查补丁是否失效或过期（返回码 2 表示需重新 patch）
+  check-update        检查补丁是否失效或过期（返回码 2 表示需重新 patch，4 表示需先退出客户端）
 
 选项：
   --install-dir <dir>     指定 Antigravity 安装目录
@@ -113,6 +116,7 @@ Antigravity 2.0 Windows 轻量中文补丁
   --all-sources           （仅 update-dicts）额外合并个人本地补充词库（仅写入用户目录）
   --local-only            （仅 update-dicts）仅写入用户目录，不修改仓库 dicts/
   --or-unpatched          （仅 check-update）未打补丁时同样返回退出码 2（供启动脚本使用）
+  --notify                （仅 check-update）因客户端仍在运行而无法打补丁时弹窗提示
   --force                 （仅 sync-release-dicts）忽略 24 小时冷却与同版本跳过，强制重下
   --quiet                 （仅 sync-release-dicts）静默执行，不输出控制台文本
   --background            （仅 sync-release-dicts）按冷却检查后在隐藏后台进程异步执行
@@ -176,6 +180,27 @@ function describeOfficial(official) {
   }
 }
 
+/** 以独立后台进程重新运行本工具，启动脚本退出后仍会继续。 */
+function spawnSelf(args, env = {}) {
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), ...args], {
+    detached: true,
+    windowsHide: true,
+    stdio: 'ignore',
+    env: { ...process.env, ...env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
+  });
+  child.unref();
+}
+
+/**
+ * 弹窗提示，60 秒后自动关闭。文字经环境变量传递，避免编码和转义问题。
+ * PowerShell 直接以 detached 方式启动会因没有控制台而退出，因此由后台的本工具进程同步调用。
+ */
+function showNotice() {
+  if (process.platform !== 'win32' || !process.env.AGY_ZH_NOTICE) return;
+  const command = "$null = (New-Object -ComObject WScript.Shell).Popup($env:AGY_ZH_NOTICE, 60, 'Antigravity', 0x1040)";
+  spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { stdio: 'ignore', windowsHide: true });
+}
+
 const describeToolUpdate = (tag) => `发现新版 ${tag}，下载：https://github.com/${DEFAULT_RELEASE_REPO}/releases/latest`;
 
 function describePatch(st) {
@@ -193,6 +218,12 @@ async function main() {
   const opts = parseArgs(process.argv);
   if (opts.help) {
     printHelp();
+    return;
+  }
+
+  // 内部命令，由 check-update --notify 在后台调用
+  if (opts.command === 'show-notice') {
+    showNotice();
     return;
   }
 
@@ -226,14 +257,20 @@ async function main() {
     console.log(`当前 SHA256: ${st.asarSha256}`);
 
     if (opts.command === 'check-update') {
-      if (st.state === 'needs-repatch' || (opts.orUnpatched && st.state === 'unpatched')) {
-        console.log('\n[提示] 检测到当前客户端需要应用或重新适配汉化补丁，请退出 Antigravity 后运行 patch。');
-        process.exitCode = 2;
-      } else if (st.state === 'patched' && st.patch.outdated) {
-        // 客户端运行时无法替换文件，留到下次启动再升级
-        const running = st.running.running;
-        console.log(`\n[提示] 已安装的补丁不是最新版本，${running ? '退出 Antigravity 后重新启动即可升级' : '请运行 patch 升级'}。`);
-        if (!running) process.exitCode = 2;
+      const unpatched = st.state === 'needs-repatch' || (opts.orUnpatched && st.state === 'unpatched');
+      const outdated = st.state === 'patched' && st.patch.outdated;
+      if (unpatched || outdated) {
+        const reason = unpatched ? '中文补丁尚未应用' : '新版中文补丁尚未生效';
+        if (st.running.running) {
+          // 客户端运行时无法替换文件
+          const notice = `${reason}，因为 Antigravity 仍在运行。\n\n请右键点击屏幕右下角的托盘图标，选择“退出”（Quit），再从中文快捷方式启动。`;
+          console.log(`\n[提示] ${notice}`);
+          if (opts.notify && !st.running.uncertain) spawnSelf(['show-notice'], { AGY_ZH_NOTICE: notice });
+          process.exitCode = 4;
+        } else {
+          console.log(`\n[提示] ${reason}，请运行 patch。`);
+          process.exitCode = 2;
+        }
       } else if (st.state === 'fuse-blocked') {
         process.exitCode = 3;
       }
@@ -283,18 +320,11 @@ async function main() {
       if (!check.shouldCheck) {
         return;
       }
-      const cliPath = fileURLToPath(import.meta.url);
-      const childArgs = [cliPath, 'sync-release-dicts', '--quiet'];
+      const childArgs = ['sync-release-dicts', '--quiet'];
       if (commonOpts.dataDir) childArgs.push('--data-dir', commonOpts.dataDir);
       if (opts.force) childArgs.push('--force');
       if (opts.cooldownHours !== undefined) childArgs.push('--cooldown-hours', String(opts.cooldownHours));
-      const child = spawn(process.execPath, childArgs, {
-        detached: true,
-        windowsHide: true,
-        stdio: 'ignore',
-        env: { ...process.env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
-      });
-      child.unref();
+      spawnSelf(childArgs);
       return;
     }
 

@@ -17,7 +17,7 @@ node -e "process.exit(parseInt(process.versions.node,10)>=18?0:1)" >nul 2>nul
 if errorlevel 1 goto :use_electron
 
 :use_node
-node "%~dp0cli.mjs" check-update --or-unpatched >nul 2>nul
+node "%~dp0cli.mjs" check-update --or-unpatched --notify >nul 2>nul
 if errorlevel 3 goto :launch_gui_node
 if not errorlevel 2 goto :launch_gui_node
 if not exist "%AGY_LOG_DIR%" mkdir "%AGY_LOG_DIR%" >nul 2>nul
@@ -30,7 +30,7 @@ goto :launch_gui
 
 :use_electron
 set "ELECTRON_RUN_AS_NODE=1"
-"%AGY_EXE%" "%~dp0cli.mjs" check-update --or-unpatched >nul 2>nul
+"%AGY_EXE%" "%~dp0cli.mjs" check-update --or-unpatched --notify >nul 2>nul
 if errorlevel 3 goto :launch_gui_electron
 if not errorlevel 2 goto :launch_gui_electron
 if not exist "%AGY_LOG_DIR%" mkdir "%AGY_LOG_DIR%" >nul 2>nul

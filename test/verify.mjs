@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -683,6 +683,7 @@ try {
     assert.equal(/if\s+%errorlevel%==0\s*\(/i.test(runBatText), false, '_run.bat 不应使用括号块内的 %errorlevel% 判断');
 
     const launchBatText = fs.readFileSync(path.join(PROJECT_DIR, 'launch-zh.bat'), 'utf8');
+    assert.equal(launchBatText.split('check-update --or-unpatched --notify').length, 3, 'launch-zh.bat 两种运行方式都应在客户端未退出时提示');
     assert.ok(launchBatText.includes('--or-unpatched'), 'launch-zh.bat 应传 --or-unpatched 以支持新用户首次自动打补丁');
     assert.ok(launchBatText.includes('sync-release-dicts --background'), 'launch-zh.bat 应调用 sync-release-dicts --background 异步检查词库更新');
     assert.ok(launchBatText.includes('launch.log'), 'launch-zh.bat 应在重打失败时记录 launch.log 便于排查');
@@ -1453,6 +1454,26 @@ try {
     assert.equal(patchAntigravity(opts).action, 'upgraded-loader');
     assert.equal(patchInfo().installedToolVersion, '1.10.0');
     assert.equal(checkUpdate(), 0);
+
+    // 客户端仍在运行时返回 4，由启动脚本弹窗提示，不尝试打补丁
+    if (process.platform === 'win32') {
+      const runInstall = fs.realpathSync.native(install);
+      const exe = path.join(runInstall, 'Antigravity.exe');
+      fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'PING.EXE'), exe);
+      const client = spawn(exe, ['-n', '60', '127.0.0.1'], { stdio: 'ignore', windowsHide: true });
+      try {
+        const runCheck = (dataDir) => {
+          const env = { ...process.env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
+          return spawnSync(process.execPath, [path.join(proj, 'cli.mjs'), 'check-update', '--or-unpatched', '--install-dir', runInstall, '--data-dir', dataDir], { env }).status;
+        };
+        assert.equal(runCheck(data), 0, '补丁已是最新时不提示');
+        setVersion('1.10.1');
+        assert.equal(runCheck(data), 4);
+        setVersion('1.10.0');
+      } finally {
+        client.kill();
+      }
+    }
 
     // 仅换行符不同不算过期
     for (const file of ['lib/zh_loader.cjs', 'runtime/dom_translator.js']) {
