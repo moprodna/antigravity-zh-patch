@@ -34,6 +34,15 @@ import {
 } from '../lib/release_dicts.mjs';
 import { checkElectronFuses, classifyAntigravityProcesses, sanitizeVersionForFilename, sha256File } from '../lib/safety.mjs';
 
+// 独立硬编码 Electron 官方 Fuse Sentinel，不从 safety.mjs 导入，确保源码改错时测试能立刻捕获
+const OFFICIAL_FUSE_SENTINEL = Buffer.from('dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX', 'ascii');
+const SAFE_DUMMY_EXE = Buffer.concat([
+  Buffer.from('MZ-dummy-exe'),
+  OFFICIAL_FUSE_SENTINEL,
+  Buffer.from([1, 9]),
+  Buffer.from('101100011', 'ascii'),
+]);
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_DIR = path.resolve(__dirname, '..');
 const REAL_INSTALL_DIR = path.join(
@@ -406,8 +415,8 @@ try {
 
   fs.copyFileSync(sourceOriginalAsar, sandboxAsar);
   fs.writeFileSync(path.join(sandboxInstall, 'version'), sourceVersion, 'utf8');
-  // 创建一个不含开启态 Fuse 的占位 exe（模拟当前官方桌面端）
-  fs.writeFileSync(path.join(sandboxInstall, 'Antigravity.exe'), Buffer.from('MZ-dummy-exe'));
+  // 创建一个含禁用态官方 Fuse 的占位 exe（模拟当前官方桌面端）
+  fs.writeFileSync(path.join(sandboxInstall, 'Antigravity.exe'), SAFE_DUMMY_EXE);
 
   const originalSha = sha256File(sandboxAsar);
 
@@ -507,9 +516,44 @@ try {
     assert.ok(path.basename(repatch.backupPath).startsWith('app.asar.2.99.0.'));
   });
 
-  runTest('Electron ASAR Fuse 安全闭环测试（启用/缺失/截断/未知位全部中止，禁用/无Fuse放行）', () => {
-    const sentinel = Buffer.from('dL7pKGdnNz796PbbjQWNnH4m43547281', 'ascii');
+  runTest('Electron ASAR Fuse 安全闭环测试（启用/缺失/无Fuse/截断/未知位全部中止，禁用放行）', () => {
+    const sentinel = OFFICIAL_FUSE_SENTINEL;
     const lockedExe = path.join(sandboxInstall, 'Antigravity.exe');
+
+    // 0) 无 Fuse 标志位 -> safe: false 且 patchAntigravity 拒绝改写
+    fs.writeFileSync(lockedExe, Buffer.from('MZ-dummy-exe'));
+    const noFuseRes = checkElectronFuses(lockedExe);
+    assert.equal(noFuseRes.found, false);
+    assert.equal(noFuseRes.safe, false);
+    assert.equal(noFuseRes.reason, 'no-fuse-wire');
+    fs.copyFileSync(sourceOriginalAsar, sandboxAsar);
+    assert.throws(
+      () =>
+        patchAntigravity({
+          installDir: sandboxInstall,
+          dataDir: sandboxData,
+          projectDir: PROJECT_DIR,
+          skipProcessCheck: true,
+        }),
+      (err) => err && err.code === 'FUSE_BLOCKED'
+    );
+    assert.equal(sha256File(sandboxAsar), originalSha);
+
+    // 0b) 旧的错误哨兵不再误匹配，同样严格中止
+    const wrongSentinel = Buffer.from('dL7pKGdnNz796PbbjQWNnH4m43547281', 'ascii');
+    fs.writeFileSync(lockedExe, Buffer.concat([Buffer.from('MZ'), wrongSentinel, Buffer.from([1, 8, 0x30, 0x30, 0x30, 0x30, 0x31, 0x30, 0x30, 0x30])]));
+    const wrongRes = checkElectronFuses(lockedExe);
+    assert.equal(wrongRes.found, false);
+    assert.equal(wrongRes.safe, false);
+    assert.equal(wrongRes.reason, 'no-fuse-wire');
+
+    // 0c) 真实 9 位 Fuse 序列（101100011，index 4 = '0'）识别为 disabled 且可放行
+    fs.writeFileSync(lockedExe, Buffer.concat([Buffer.from('MZ'), sentinel, Buffer.from([1, 9]), Buffer.from('101100011', 'ascii')]));
+    const realShapeRes = checkElectronFuses(lockedExe);
+    assert.equal(realShapeRes.found, true);
+    assert.equal(realShapeRes.count, 9);
+    assert.equal(realShapeRes.safe, true);
+    assert.equal(realShapeRes.reason, 'fuse-disabled');
 
     // 1) EXE 不存在 -> safe: false
     fs.rmSync(lockedExe, { force: true });
@@ -558,8 +602,8 @@ try {
     );
     assert.equal(sha256File(sandboxAsar), originalSha);
 
-    // 恢复无 Fuse 占位 exe 以继续还原测试
-    fs.writeFileSync(lockedExe, Buffer.from('MZ-dummy-exe'));
+    // 恢复含禁用态 Fuse 的占位 exe 以继续还原测试
+    fs.writeFileSync(lockedExe, SAFE_DUMMY_EXE);
   });
 
   runTest('无损还原为官方原版 app.asar（SHA-256 逐字节一致）', () => {
@@ -587,7 +631,7 @@ try {
       const installDir = path.join(tmpRoot, name);
       const asar = path.join(installDir, 'resources', 'app.asar');
       fs.mkdirSync(path.dirname(asar), { recursive: true });
-      fs.writeFileSync(path.join(installDir, 'Antigravity.exe'), 'MZ-dummy-exe');
+      fs.writeFileSync(path.join(installDir, 'Antigravity.exe'), SAFE_DUMMY_EXE);
       createSyntheticAsar(asar, '2.33.0', { name });
       const opts = { installDir, dataDir, skipProcessCheck: true };
       const original = sha256File(asar);
@@ -762,7 +806,7 @@ try {
     const cjsData = path.join(tmpRoot, 'cjs-data');
     const cjsAsar = path.join(cjsInstall, 'resources', 'app.asar');
     createSyntheticAsar(cjsAsar, '2.35.0', { type: 'module', main: 'dist/main.cjs' });
-    fs.writeFileSync(path.join(cjsInstall, 'Antigravity.exe'), Buffer.from('MZ-dummy-exe'));
+    fs.writeFileSync(path.join(cjsInstall, 'Antigravity.exe'), SAFE_DUMMY_EXE);
     const cjsPatch = patchAntigravity({ installDir: cjsInstall, dataDir: cjsData, projectDir: PROJECT_DIR, skipProcessCheck: true });
     assert.equal(cjsPatch.action, 'patched');
     const patchedCjsMain = readAsarFile(cjsAsar, 'dist/main.cjs').toString('utf8');
@@ -814,7 +858,7 @@ try {
     const unpatchedInstall = path.join(tmpRoot, 'cli-unpatched');
     const unpatchedData = path.join(tmpRoot, 'cli-unpatched-data');
     createSyntheticAsar(path.join(unpatchedInstall, 'resources', 'app.asar'), '2.35.0');
-    fs.writeFileSync(path.join(unpatchedInstall, 'Antigravity.exe'), Buffer.from('MZ-dummy-exe'));
+    fs.writeFileSync(path.join(unpatchedInstall, 'Antigravity.exe'), SAFE_DUMMY_EXE);
     assert.equal(runCliStatus(['check-update', '--install-dir', unpatchedInstall, '--data-dir', unpatchedData]), 0);
     assert.equal(runCliStatus(['check-update', '--or-unpatched', '--install-dir', unpatchedInstall, '--data-dir', unpatchedData]), 2);
 
@@ -1132,7 +1176,7 @@ try {
     const upgProj = path.join(tmpRoot, 'loader-upg-proj');
     const upgAsar = path.join(upgInstall, 'resources', 'app.asar');
     createSyntheticAsar(upgAsar, '2.42.0');
-    fs.writeFileSync(path.join(upgInstall, 'Antigravity.exe'), Buffer.from('MZ-dummy-exe'));
+    fs.writeFileSync(path.join(upgInstall, 'Antigravity.exe'), SAFE_DUMMY_EXE);
     const origSha = sha256File(upgAsar);
 
     // 拷贝一份临时项目目录，用于模拟 zh_loader.cjs 升级
@@ -1411,7 +1455,7 @@ try {
     const manifestPath = path.join(data, 'manifest.json');
     const asar = path.join(install, 'resources', 'app.asar');
     createSyntheticAsar(asar, '2.43.0');
-    fs.writeFileSync(path.join(install, 'Antigravity.exe'), Buffer.from('MZ-dummy-exe'));
+    fs.writeFileSync(path.join(install, 'Antigravity.exe'), SAFE_DUMMY_EXE);
     for (const dir of ['lib', 'runtime', 'dicts']) fs.cpSync(path.join(PROJECT_DIR, dir), path.join(proj, dir), { recursive: true });
     fs.copyFileSync(path.join(PROJECT_DIR, 'cli.mjs'), path.join(proj, 'cli.mjs'));
     const setVersion = (version) => fs.writeFileSync(path.join(proj, 'package.json'), JSON.stringify({ version, type: 'module' }));
@@ -1433,6 +1477,34 @@ try {
     assert.equal(patchInfo().installedToolVersion, '1.2.0');
     assert.equal(patchInfo().outdated, false);
     assert.equal(checkUpdate(), 0);
+
+    // check-update 快速路径：已是最新时跳过 Fuse 与进程查询；未汉化/过期时仍执行 Fuse 校验
+    const runCheckWithOut = () => {
+      const env = { ...process.env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
+      return spawnSync(process.execPath, [path.join(proj, 'cli.mjs'), 'check-update', '--or-unpatched', '--install-dir', install, '--data-dir', data], {
+        env,
+        encoding: 'utf8',
+      });
+    };
+    const fastRes = runCheckWithOut();
+    assert.equal(fastRes.status, 0);
+    assert.ok(fastRes.stdout.includes('ASAR 校验  : 已跳过（补丁已是最新）'), fastRes.stdout);
+    assert.ok(fastRes.stdout.includes('进程状态   : 已跳过（补丁已是最新）'), fastRes.stdout);
+
+    const exePath = path.join(install, 'Antigravity.exe');
+    const savedExe = fs.readFileSync(exePath);
+    try {
+      const enabledFuse = Buffer.concat([Buffer.from('MZ'), OFFICIAL_FUSE_SENTINEL, Buffer.from([1, 9]), Buffer.from('101110011', 'ascii')]);
+      fs.writeFileSync(exePath, enabledFuse);
+      // 补丁过期时触发真实 Fuse 检查，必须返回 3（拒绝修改）
+      setVersion('1.2.1');
+      const blockedOutdated = runCheckWithOut();
+      assert.equal(blockedOutdated.status, 3, blockedOutdated.stdout);
+      assert.ok(blockedOutdated.stdout.includes('已开启 ASAR 完整性校验'), blockedOutdated.stdout);
+      setVersion('1.2.0');
+    } finally {
+      fs.writeFileSync(exePath, savedExe);
+    }
 
     // 过期时 status 明确写出尚未升级
     const statusText = (record) => {
@@ -1473,7 +1545,15 @@ try {
     if (process.platform === 'win32') {
       const runInstall = fs.realpathSync.native(install);
       const exe = path.join(runInstall, 'Antigravity.exe');
-      fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'PING.EXE'), exe);
+      fs.writeFileSync(
+        exe,
+        Buffer.concat([
+          fs.readFileSync(path.join(process.env.SystemRoot, 'System32', 'PING.EXE')),
+          OFFICIAL_FUSE_SENTINEL,
+          Buffer.from([1, 9]),
+          Buffer.from('101100011', 'ascii'),
+        ])
+      );
       const client = spawn(exe, ['-n', '60', '127.0.0.1'], { stdio: 'ignore', windowsHide: true });
       try {
         const runCheck = (dataDir) => {

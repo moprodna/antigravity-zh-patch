@@ -8,7 +8,7 @@ import { updateCommunityDicts } from './lib/community_dicts.mjs';
 import { writeCoverageReport } from './lib/coverage_report.mjs';
 import { DEFAULT_MAX_BACKUPS, getStatus, patchAntigravity, pruneOldBackups, restoreAntigravity, syncRuntimeAndDicts } from './lib/patcher.mjs';
 import { DEFAULT_RELEASE_REPO, rememberCommunityUpdate, shouldCheckReleaseSync, syncDictsFromRelease } from './lib/release_dicts.mjs';
-import { resolveDataDir } from './lib/safety.mjs';
+import { checkElectronFuses, isAntigravityRunning, resolveDataDir } from './lib/safety.mjs';
 
 function parseArgs(argv) {
   const args = argv.slice(2);
@@ -149,7 +149,9 @@ function formatStateLabel(state) {
 function formatFuseLabel(fuse) {
   switch (fuse && fuse.reason) {
     case 'no-fuse-wire':
-      return '当前构建未嵌入 Electron Fuse 表（可加载）';
+      return '未检测到 Electron Fuse 表（安全中止，禁止修改）';
+    case 'skipped':
+      return '已跳过（补丁已是最新）';
     case 'fuse-disabled':
       return 'Electron Fuse 校验已关闭（可加载）';
     case 'fuse-enabled':
@@ -233,14 +235,29 @@ async function main() {
   };
 
   if (opts.command === 'status' || opts.command === 'check-update') {
-    const st = getStatus(commonOpts);
-    console.log('=== Antigravity 2.0 汉化补丁状态 ===');
-    console.log(`状态       : ${formatStateLabel(st.state)}`);
+    const isCheckUpdate = opts.command === 'check-update';
+    const st = getStatus(isCheckUpdate ? { ...commonOpts, skipProcessCheck: true, skipFuseCheck: true } : commonOpts);
     if (!st.asarExists) {
+      console.log('=== Antigravity 2.0 汉化补丁状态 ===');
+      console.log(`状态       : ${formatStateLabel(st.state)}`);
       console.log(`安装目录   : ${st.installDir}`);
       process.exitCode = 1;
       return;
     }
+
+    const unpatched = isCheckUpdate && (st.state === 'needs-repatch' || (opts.orUnpatched && st.state === 'unpatched'));
+    const outdated = isCheckUpdate && st.state === 'patched' && Boolean(st.patch && st.patch.outdated);
+    if (isCheckUpdate && (st.state !== 'patched' || outdated)) {
+      st.fuse = checkElectronFuses(st.exePath);
+      if (!st.fuse.safe) {
+        st.state = 'fuse-blocked';
+      } else if (unpatched || outdated) {
+        st.running = isAntigravityRunning(st.installDir);
+      }
+    }
+
+    console.log('=== Antigravity 2.0 汉化补丁状态 ===');
+    console.log(`状态       : ${formatStateLabel(st.state)}`);
     console.log(`补丁版本   : ${describePatch(st)}`);
     if (st.toolUpdate) console.log(`工具更新   : ${describeToolUpdate(st.toolUpdate)}`);
     console.log(`官方译文   : ${describeOfficial(st.official)}`);
@@ -249,21 +266,26 @@ async function main() {
     console.log(`词典目录   : ${st.dataDir}`);
     console.log(`主入口     : ${st.mainEntry}`);
     console.log(`ASAR 校验  : ${formatFuseLabel(st.fuse)}`);
-    console.log(`进程状态   : ${st.running.running ? `桌面端运行中 (PID: ${st.running.pids.join(', ')})` : '桌面端未运行'}`);
+    const processLabel = st.running.skipped
+      ? '已跳过（补丁已是最新）'
+      : st.running.running
+        ? `桌面端运行中 (PID: ${st.running.pids.join(', ')})`
+        : '桌面端未运行';
+    console.log(`进程状态   : ${processLabel}`);
     if (st.running.sidecarPids && st.running.sidecarPids.length > 0) {
       console.log(`后台Sidecar: 运行中 (PID: ${st.running.sidecarPids.join(', ')}，不占用 app.asar，不影响打补丁)`);
     }
     console.log(`历史备份数 : ${st.backupsCount}`);
     console.log(`当前 SHA256: ${st.asarSha256}`);
 
-    if (opts.command === 'check-update') {
-      const unpatched = st.state === 'needs-repatch' || (opts.orUnpatched && st.state === 'unpatched');
-      const outdated = st.state === 'patched' && st.patch.outdated;
-      if (unpatched || outdated) {
+    if (isCheckUpdate) {
+      if (st.state === 'fuse-blocked') {
+        process.exitCode = 3;
+      } else if (unpatched || outdated) {
         const reason = unpatched ? '中文补丁尚未应用' : '新版中文补丁尚未生效';
         if (st.running.running) {
           // 客户端运行时无法替换文件
-          const notice = `${reason}，因为 Antigravity 仍在运行。\n\n请右键点击屏幕右下角的托盘图标，选择“退出”（Quit），再从中文快捷方式启动。`;
+          const notice = `${reason}，因为 Antigravity 仍在运行。\n\n请先关闭所有 Antigravity 窗口；如果右下角托盘有图标，再右键退出，然后从中文快捷方式启动。`;
           console.log(`\n[提示] ${notice}`);
           if (opts.notify && !st.running.uncertain) spawnSelf(['show-notice'], { AGY_ZH_NOTICE: notice });
           process.exitCode = 4;
@@ -271,8 +293,6 @@ async function main() {
           console.log(`\n[提示] ${reason}，请运行 patch。`);
           process.exitCode = 2;
         }
-      } else if (st.state === 'fuse-blocked') {
-        process.exitCode = 3;
       }
     } else if (st.state === 'fuse-blocked') {
       process.exitCode = 3;

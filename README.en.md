@@ -20,7 +20,7 @@ A lightweight, zero-dependency Simplified Chinese localization patch for **Googl
 ## Quick Start
 
 1. Extract `antigravity-zh-patch-win.zip` to a permanent folder.
-2. Fully quit Antigravity (including from the system tray), then run `create-shortcut.bat` to create the desktop shortcut.
+2. Close all Antigravity windows (and right-click the system tray icon to quit if present), then run `create-shortcut.bat` to create the desktop shortcut.
 3. Launch Antigravity using that desktop shortcut (or run `launch-zh.bat` directly). The first launch backs up the original `app.asar` and applies the patch.
 
 ## Key Scripts

@@ -1,6 +1,6 @@
 {
   "name": "antigravity-zh-patch",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "description": "Antigravity 2.0 Windows 轻量中文补丁。双击桌面快捷方式启动，无需另装 Node.js，无额外常驻服务。支持客户端更新后自动补回汉化、社区词典同步、中英切换和原版还原。",
   "type": "module",
   "private": true,
