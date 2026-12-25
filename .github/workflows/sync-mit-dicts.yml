@@ -1,8 +1,6 @@
 name: Sync MIT Dictionaries
 
 on:
-  schedule:
-    - cron: '15 4 * * *'
   workflow_dispatch:
     inputs:
       dry_run:

@@ -6,6 +6,15 @@
 [![CI](https://github.com/moprodna/antigravity-zh-patch/actions/workflows/ci.yml/badge.svg)](https://github.com/moprodna/antigravity-zh-patch/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
+> [!IMPORTANT]
+> **Maintenance Discontinued (2026-12-25)**
+>
+> Google Antigravity 2.0 now officially supports Simplified Chinese natively in app settings, so this patch has fulfilled its purpose and is no longer actively updated.
+>
+> - **New users**: Use the official built-in Chinese language setting directly.
+> - **Existing users**: Close all Antigravity windows (and right-click the system tray icon to quit if present), run `restore.bat` to losslessly restore the original `app.asar`, remove the patch desktop shortcut, and launch Antigravity from its official icon.
+> - The repository and final release (`v1.1.4`) remain available for reference; scheduled dictionary syncs have been stopped.
+
 A lightweight, zero-dependency Simplified Chinese localization patch for **Google Antigravity 2.0 on Windows** (tested on **2.43.0**).
 
 [Download Windows ZIP](https://github.com/moprodna/antigravity-zh-patch/releases/latest/download/antigravity-zh-patch-win.zip) · [Releases](https://github.com/moprodna/antigravity-zh-patch/releases) · [Issues](https://github.com/moprodna/antigravity-zh-patch/issues)

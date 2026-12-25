@@ -7,6 +7,15 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows-0078D6.svg)](#三步上手)
 
+> [!IMPORTANT]
+> **本项目已停止更新（2026-12-25）**
+>
+> Google Antigravity 2.0 客户端现已正式开放原生简体中文支持，可在应用设置中直接切换为官方中文，本补丁已完成过渡使命。
+>
+> - **新用户**：请直接使用客户端内置的官方简体中文，无需安装本补丁。
+> - **已安装本补丁的用户**：先关闭所有 Antigravity 窗口（如果右下角托盘有图标，再右键退出），双击 `restore.bat` 无损还原原版 `app.asar`，删除桌面中文快捷方式后改用官方原图标启动即可。
+> - 仓库源码、文档与最终版本 `v1.1.4` 将保留作为存档，不再继续自动同步词库或适配后续版本。
+
 **设置一次，以后双击桌面的「Antigravity 中文版」就能直接用中文界面。** 已实测适配 **Antigravity 2.43.0**。
 
 [**下载 Windows 压缩包**](https://github.com/moprodna/antigravity-zh-patch/releases/latest/download/antigravity-zh-patch-win.zip) · [版本记录](https://github.com/moprodna/antigravity-zh-patch/releases) · [反馈漏译或问题](https://github.com/moprodna/antigravity-zh-patch/issues)
